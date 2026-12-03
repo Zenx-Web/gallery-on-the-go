@@ -137,7 +137,8 @@ export async function sendFcmMessage(
       return { ok: false, unregistered };
     }
 
-    console.log(`  📲 FCM V1 wake sent to device ${payload.deviceId}`);
+    const responseBody = await response.json().catch(() => ({})) as { name?: string };
+    console.log(`  📲 FCM V1 wake sent to device ${payload.deviceId} (${responseBody.name ?? 'accepted'})`);
     return { ok: true, unregistered: false };
   } catch (err) {
     console.error('  ❌ FCM V1 send error:', err);

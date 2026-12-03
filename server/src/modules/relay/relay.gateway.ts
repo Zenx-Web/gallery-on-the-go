@@ -71,12 +71,14 @@ async function authenticateDeviceSocket(socket: Socket, next: (err?: Error) => v
     const token = socket.handshake.auth?.token;
 
     if (!token) {
+      console.warn(`  ⚠️  Device socket rejected: missing token (${socket.id})`);
       return next(new Error('Device token required'));
     }
 
     const device = await validateDeviceToken(token);
 
     if (!device) {
+      console.warn(`  ⚠️  Device socket rejected: invalid or inactive token (${socket.id})`);
       return next(new Error('Invalid device token'));
     }
 
@@ -84,6 +86,7 @@ async function authenticateDeviceSocket(socket: Socket, next: (err?: Error) => v
     (socket as any).device = device;
     next();
   } catch (err) {
+    console.error(`  ❌ Device socket auth error (${socket.id}):`, err);
     next(new Error('Authentication failed'));
   }
 }
@@ -421,7 +424,7 @@ export function getClientNamespace(): Namespace {
  * and disconnected immediately so `connectedDevices` is cleared and will not
  * race with an incoming FCM wake reconnect.
  */
-export async function wakeDeviceSocket(deviceId: string, timeoutMs = 3000): Promise<boolean> {
+export async function wakeDeviceSocket(deviceId: string, timeoutMs = 5000): Promise<boolean> {
   const socketId = getDeviceSocketId(deviceId);
   if (!socketId || !deviceNamespace) return false;
 

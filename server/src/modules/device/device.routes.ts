@@ -83,6 +83,7 @@ router.post('/register', async (req: Request, res: Response): Promise<void> => {
       deviceModel ?? null,
       androidVersion ?? null
     );
+    console.log(`  📝 Device registered: ${result.device.deviceName} (${result.device.id}, isNew=${result.isNew})`);
 
     res.status(result.isNew ? 201 : 200).json({
       success: true,
