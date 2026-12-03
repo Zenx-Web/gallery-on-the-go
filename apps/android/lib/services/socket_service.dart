@@ -143,6 +143,7 @@ class SocketService {
   /// Forces a reconnect attempt as soon as connectivity is restored, rather
   /// than waiting for socket.io's own backoff timer to come around.
   void _watchConnectivity() {
+    _connectivitySub?.cancel();
     _connectivitySub =
         Connectivity().onConnectivityChanged.listen((results) {
       final hasNetwork = results.any((r) => r != ConnectivityResult.none);

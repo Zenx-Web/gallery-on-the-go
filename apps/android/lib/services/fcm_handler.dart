@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,10 @@ import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/constants.dart';
+
+StreamSubscription<String>? _tokenRefreshSub;
+StreamSubscription<RemoteMessage>? _onMessageSub;
+StreamSubscription<RemoteMessage>? _onMessageOpenedSub;
 
 /// Registers with FCM, uploads our token to the server, and wires up
 /// the message listener that sends a 'reconnect' IPC event to the
@@ -81,7 +86,8 @@ Future<void> initFcmHandler({
     }
 
     // Keep token fresh — FCM rotates it occasionally.
-    messaging.onTokenRefresh.listen((newToken) {
+    await _tokenRefreshSub?.cancel();
+    _tokenRefreshSub = messaging.onTokenRefresh.listen((newToken) {
       _registerFcmToken(
         serverUrl: serverUrl,
         deviceId: deviceId,
@@ -100,7 +106,8 @@ Future<void> initFcmHandler({
 
     // Foreground FCM data message — trigger socket reconnect directly in this
     // isolate (service.invoke sends to the UI isolate, not back to onStart).
-    FirebaseMessaging.onMessage.listen((message) {
+    await _onMessageSub?.cancel();
+    _onMessageSub = FirebaseMessaging.onMessage.listen((message) {
       if (message.data['type'] == 'gallery_wake') {
         triggerReconnect();
       }
@@ -110,7 +117,8 @@ Future<void> initFcmHandler({
     // The background isolate is already running so the background handler
     // (firebaseMessagingBackgroundHandler) fires and sends 'reconnect', but
     // we also listen here in case the OS routes the message to this isolate.
-    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+    await _onMessageOpenedSub?.cancel();
+    _onMessageOpenedSub = FirebaseMessaging.onMessageOpenedApp.listen((message) {
       if (message.data['type'] == 'gallery_wake') {
         triggerReconnect();
       }
@@ -139,14 +147,18 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (message.data['type'] == 'gallery_wake') {
-    final bgService = FlutterBackgroundService();
-    final isRunning = await bgService.isRunning();
-    if (isRunning) {
-      // Background isolate is alive — tell it to reconnect.
-      bgService.invoke('reconnect');
-    } else {
-      // Service was killed — restart it; onStart() will call socket.connect().
-      await bgService.startService();
+    try {
+      final bgService = FlutterBackgroundService();
+      final isRunning = await bgService.isRunning();
+      if (isRunning) {
+        // Background isolate is alive — tell it to reconnect.
+        bgService.invoke('reconnect');
+      } else {
+        // Service was killed — restart it; onStart() will call socket.connect().
+        await bgService.startService();
+      }
+    } catch (e) {
+      print('[FCM] Background wake service start failed: $e');
     }
   }
 }

@@ -146,6 +146,14 @@ function handleDeviceConnection(socket: Socket) {
     updateLastSeen(device.id);
   });
 
+  // Also refresh heartbeat on Engine.IO protocol pongs so Doze-throttled Dart
+  // timers don't make a genuinely connected device drift to "connecting".
+  const conn = socket.conn as any;
+  const onConnHeartbeat = () => {
+    updateDeviceHeartbeat(device.id);
+  };
+  conn?.on?.('heartbeat', onConnHeartbeat);
+
   // ─── Gallery responses (from device → relay to client) ───
   socket.on(SOCKET_EVENTS.GALLERY.LIST_RESPONSE, (data: any) => {
     relayToClient(data._clientSocketId, SOCKET_EVENTS.GALLERY.LIST_RESPONSE, data);
@@ -205,6 +213,7 @@ function handleDeviceConnection(socket: Socket) {
 
   // ─── Disconnect ───
   socket.on('disconnect', (reason) => {
+    conn?.removeListener?.('heartbeat', onConnHeartbeat);
     console.log(`  📱 Device disconnected: ${device.deviceName} (${reason})`);
     const wasActive = markDeviceDisconnected(device.id, socket.id);
     updateLastSeen(device.id);

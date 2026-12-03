@@ -18,7 +18,9 @@ Future<void> initializeBackgroundService() async {
       // Auto-start when the app is first launched, and on device boot
       // (via flutter_background_service's built-in BOOT_COMPLETED receiver).
       autoStart: true,
+      autoStartOnBoot: true,
       isForegroundMode: true,
+      foregroundServiceTypes: const [AndroidForegroundType.remoteMessaging],
       // Channel is created natively in GalleryApplication.onCreate — the
       // plugin itself only auto-creates a channel for its own default id,
       // so a custom id here must be pre-registered or startForeground
