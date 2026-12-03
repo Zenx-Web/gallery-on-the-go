@@ -89,6 +89,13 @@ void onStart(ServiceInstance service) async {
         deviceId: credentials.deviceId,
         deviceToken: credentials.deviceToken,
         serverUrl: serverUrl,
+        onReconnect: () {
+          if (socketService != null) {
+            socketService!.reconnect(force: true);
+          } else {
+            connect();
+          }
+        },
       );
     } catch (e) {
       lastStatus = {'state': 'error', 'message': e.toString()};
@@ -112,7 +119,7 @@ void onStart(ServiceInstance service) async {
   // failed before socketService was assigned), fall back to a full connect().
   service.on('reconnect').listen((_) {
     if (socketService != null) {
-      socketService!.reconnect();
+      socketService!.reconnect(force: true);
     } else {
       connect();
     }

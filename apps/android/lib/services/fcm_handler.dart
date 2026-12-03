@@ -18,6 +18,7 @@ Future<void> initFcmHandler({
   required String deviceId,
   required String deviceToken,
   required String serverUrl,
+  void Function()? onReconnect,
 }) async {
   try {
     // Firebase must be initialised in every isolate that uses it.
@@ -89,10 +90,19 @@ Future<void> initFcmHandler({
       );
     });
 
-    // Foreground FCM data message — forward reconnect signal to socket.
+    void triggerReconnect() {
+      if (onReconnect != null) {
+        onReconnect();
+      } else {
+        service.invoke('reconnect');
+      }
+    }
+
+    // Foreground FCM data message — trigger socket reconnect directly in this
+    // isolate (service.invoke sends to the UI isolate, not back to onStart).
     FirebaseMessaging.onMessage.listen((message) {
       if (message.data['type'] == 'gallery_wake') {
-        service.invoke('reconnect');
+        triggerReconnect();
       }
     });
 
@@ -102,7 +112,7 @@ Future<void> initFcmHandler({
     // we also listen here in case the OS routes the message to this isolate.
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       if (message.data['type'] == 'gallery_wake') {
-        service.invoke('reconnect');
+        triggerReconnect();
       }
     });
 
@@ -111,7 +121,7 @@ Future<void> initFcmHandler({
     // service is already running, so just trigger a reconnect.
     final initial = await FirebaseMessaging.instance.getInitialMessage();
     if (initial != null && initial.data['type'] == 'gallery_wake') {
-      service.invoke('reconnect');
+      triggerReconnect();
     }
   } catch (e) {
     // FCM failure must not crash the socket service.

@@ -237,9 +237,19 @@ export function markDeviceConnected(deviceId: string, socketId: string): void {
 
 /**
  * Mark a device as disconnected (in-memory tracking).
+ *
+ * When `socketId` is provided, only clears the entry if it still points to that
+ * socket so a delayed disconnect on a superseded socket cannot clobber a newer
+ * live connection. Returns true if the active entry was removed.
  */
-export function markDeviceDisconnected(deviceId: string): void {
+export function markDeviceDisconnected(deviceId: string, socketId?: string): boolean {
+  const current = connectedDevices.get(deviceId);
+  if (!current) return false;
+  if (socketId && current.socketId !== socketId) {
+    return false;
+  }
   connectedDevices.delete(deviceId);
+  return true;
 }
 
 /**

@@ -208,23 +208,20 @@ router.put('/:id/fcm-token', async (req: Request, res: Response): Promise<void> 
 
 /**
  * POST /api/devices/:id/wake
- * Send a wake-up / ping signal to a device (via socket and/or FCM).
+ * Send a wake-up / ping signal to a device (via socket liveness probe and/or FCM).
  * The device receives it and reconnects/wakes automatically.
  * Requires admin authentication.
  *
- * Wake delivery strategy (server-side only — the mobile app is NOT modified):
+ * Wake delivery strategy:
  *
- * 1. **FCM (primary)** — the only path that reliably works. The Android app's
- *    FCM handler (`fcm_handler.dart`) listens for `gallery_wake` data messages
- *    and triggers a socket reconnect via the background service IPC. This works
- *    whether the app is foregrounded, backgrounded, or terminated.
+ * 1. **Socket liveness probe** — if the device has an active socket entry,
+ *    send an Engine.IO ping and wait briefly for a pong. A responsive socket
+ *    is confirmed online (`already_online`); an unresponsive zombie socket is
+ *    disconnected immediately so it cannot collide with the woken reconnect.
  *
- * 2. **Socket heartbeat ping (secondary)** — if the device has an active socket
- *    connection, we emit a `device:heartbeat` event (which the app *does* handle
- *    — it resets its internal heartbeat timer). This doesn't "wake" the device
- *    per se, but validates that the socket is alive and not a zombie connection.
- *    NOTE: `device:wake` is intentionally NOT used here because the Android app
- *    never registered a listener for it, so the event would be silently dropped.
+ * 2. **FCM high-priority data push** — when no live, responsive socket is
+ *    available, send a `gallery_wake` data message via FCM V1 so the Android
+ *    app's FCM handler (`fcm_handler.dart`) restarts/reconnects the socket.
  */
 router.post('/:id/wake', authenticate, async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
@@ -236,17 +233,21 @@ router.post('/:id/wake', authenticate, async (req: AuthenticatedRequest, res: Re
       return;
     }
 
-    // ── Secondary: socket-level liveness check ──
-    // If the device has a live socket, ping it. This doesn't truly "wake" the
-    // device (the app has no device:wake handler), but confirms the connection
-    // is alive. We still always send FCM below as the real wake mechanism.
+    // ── Step 1: Verify live socket via Engine.IO ping/pong ──
+    // If unresponsive, wakeDeviceSocket disconnects the zombie socket and
+    // returns false so we fall through cleanly to FCM wake.
     const socketId = getDeviceSocketId(deviceId);
-    let socketAlive = false;
-    if (socketId) {
-      socketAlive = wakeDeviceSocket(deviceId);
+    const socketAlive = socketId ? await wakeDeviceSocket(deviceId) : false;
+
+    if (socketAlive) {
+      res.json({
+        success: true,
+        data: { status: 'already_online', socketAlive: true },
+      });
+      return;
     }
 
-    // ── Primary: FCM push (the only path the app actually responds to) ──
+    // ── Step 2: FCM push to wake offline / zombie device ──
     if (device.fcmToken) {
       const result = await wakeDevice(device.fcmToken, deviceId);
 
@@ -256,7 +257,7 @@ router.post('/:id/wake', authenticate, async (req: AuthenticatedRequest, res: Re
         await clearFcmToken(deviceId);
         res.json({
           success: false,
-          data: { status: 'fcm_unregistered', socketAlive },
+          data: { status: 'fcm_unregistered', socketAlive: false },
           error: 'The FCM token is no longer valid — the app may have been uninstalled or reinstalled. Open it on the device to re-register.',
         });
         return;
@@ -265,30 +266,16 @@ router.post('/:id/wake', authenticate, async (req: AuthenticatedRequest, res: Re
       if (result.ok) {
         res.json({
           success: true,
-          data: { status: 'wake_sent', socketAlive },
+          data: { status: 'wake_sent', socketAlive: false },
         });
         return;
       }
 
-      // FCM send failed (transient) — report honestly
+      // FCM send failed (transient or unconfigured) — report honestly
       res.json({
         success: false,
-        data: { status: 'fcm_failed', socketAlive },
+        data: { status: 'fcm_failed', socketAlive: false },
         error: 'FCM delivery failed after retries. The device may come online when it next has connectivity.',
-      });
-      return;
-    }
-
-    // ── No FCM token at all ──
-    // Without FCM, we genuinely cannot wake the device. Even if the socket
-    // appears connected, the app ignores the device:wake event, so reporting
-    // success here would be dishonest.
-    if (socketAlive) {
-      // Socket is connected so the device is technically reachable — but the
-      // lack of FCM token means wake-from-sleep will never work.
-      res.json({
-        success: true,
-        data: { status: 'device_already_online', socketAlive: true },
       });
       return;
     }

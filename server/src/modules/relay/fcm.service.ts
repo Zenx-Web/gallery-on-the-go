@@ -14,17 +14,24 @@
 import { GoogleAuth } from 'google-auth-library';
 import { env } from '../../config/env.js';
 
-const FCM_ENDPOINT = `https://fcm.googleapis.com/v1/projects/gallery-9793e/messages:send`;
+const DEFAULT_FIREBASE_PROJECT_ID = 'gallery-9793e';
 
 let _auth: GoogleAuth | null = null;
+let _projectId = DEFAULT_FIREBASE_PROJECT_ID;
 
 function getAuth(): GoogleAuth | null {
   if (!env.FIREBASE_SERVICE_ACCOUNT) return null;
   if (_auth) return _auth;
 
   try {
-    const decoded = Buffer.from(env.FIREBASE_SERVICE_ACCOUNT, 'base64').toString('utf-8');
+    const raw = env.FIREBASE_SERVICE_ACCOUNT.trim();
+    const decoded = raw.startsWith('{')
+      ? raw
+      : Buffer.from(raw, 'base64').toString('utf-8');
     const credentials = JSON.parse(decoded);
+    if (typeof credentials.project_id === 'string' && credentials.project_id.trim()) {
+      _projectId = credentials.project_id.trim();
+    }
     _auth = new GoogleAuth({
       credentials,
       scopes: ['https://www.googleapis.com/auth/firebase.messaging'],
@@ -70,8 +77,14 @@ export async function sendFcmMessage(
     const client = await auth.getClient();
     const tokenResponse = await client.getAccessToken();
     const accessToken = tokenResponse.token;
+    if (!accessToken) {
+      console.error('  ❌ Failed to obtain FCM OAuth2 access token');
+      return { ok: false, unregistered: false };
+    }
 
-    const response = await fetch(FCM_ENDPOINT, {
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${_projectId}/messages:send`;
+
+    const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -111,17 +124,14 @@ export async function sendFcmMessage(
 
     if (!response.ok) {
       const errorText = await response.text();
-      // Separate "this token is dead forever" from a transient failure:
-      //   404 UNREGISTERED / NOT_FOUND — app uninstalled, or the installation
-      //       rotated its token.
-      //   400 INVALID_ARGUMENT — malformed or stale token.
-      // Retrying cannot help in either case, and the caller needs to know so it
-      // can forget the token rather than report a wake that never happened.
+      // Only treat the token as permanently dead when FCM reports UNREGISTERED
+      // (404) or explicitly rejects the registration token — NOT on generic
+      // 400 INVALID_ARGUMENT payload errors, which would otherwise wipe a valid
+      // fcm_token in Supabase permanently.
       const unregistered =
         response.status === 404 ||
         errorText.includes('UNREGISTERED') ||
-        errorText.includes('NOT_FOUND') ||
-        errorText.includes('INVALID_ARGUMENT');
+        (errorText.includes('INVALID_ARGUMENT') && /registration token/i.test(errorText));
 
       console.error(`  ❌ FCM V1 send failed (${response.status}):`, errorText);
       return { ok: false, unregistered };

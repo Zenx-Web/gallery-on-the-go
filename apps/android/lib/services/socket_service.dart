@@ -94,19 +94,23 @@ class SocketService {
 
   /// Forces an immediate reconnect attempt.
   /// Called by the background isolate when an FCM wake signal arrives.
-  void reconnect() {
+  /// When [force] is true, tears down even a seemingly-connected socket so a
+  /// half-open TCP pipe (e.g. after Doze or server restart) is replaced.
+  void reconnect({bool force = false}) {
     if (_socket == null) {
       connect();
-    } else if (!_socket!.connected) {
+    } else if (force || !_socket!.connected) {
       // Dispose stale socket and create a fresh one — the old instance may
       // have exhausted its internal reconnection state or hold a dead TCP pipe.
       _stopHeartbeat();
       _connectivitySub?.cancel();
+      _connectivitySub = null;
+      _socket!.disconnect();
       _socket!.dispose();
       _socket = null;
       connect();
     }
-    // If already connected, no-op.
+    // If already connected and not forced, no-op.
   }
 
   void disconnect() {

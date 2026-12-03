@@ -119,9 +119,17 @@ function handleDeviceConnection(socket: Socket) {
   const device = (socket as any).device;
   console.log(`  📱 Device connected: ${device.deviceName} (${device.id})`);
 
-  // Mark device as online
+  // Capture any previous socket for this device, register the new one first,
+  // and disconnect the old socket so its delayed close cannot clobber the
+  // newly-established connection.
+  const previousSocketId = getDeviceSocketId(device.id);
   markDeviceConnected(device.id, socket.id);
   updateLastSeen(device.id);
+
+  if (previousSocketId && previousSocketId !== socket.id) {
+    const previousSocket = deviceNamespace.sockets.get(previousSocketId);
+    previousSocket?.disconnect(true);
+  }
 
   // Notify all admin clients that device status changed
   clientNamespace.emit(SOCKET_EVENTS.DEVICE.STATUS_CHANGE, {
@@ -195,8 +203,14 @@ function handleDeviceConnection(socket: Socket) {
   // ─── Disconnect ───
   socket.on('disconnect', (reason) => {
     console.log(`  📱 Device disconnected: ${device.deviceName} (${reason})`);
-    markDeviceDisconnected(device.id);
+    const wasActive = markDeviceDisconnected(device.id, socket.id);
     updateLastSeen(device.id);
+
+    // If a newer socket already replaced this one, do not mark the device
+    // offline or trigger a spurious auto-wake.
+    if (!wasActive) {
+      return;
+    }
 
     // Notify admin clients
     clientNamespace.emit(SOCKET_EVENTS.DEVICE.STATUS_CHANGE, {
@@ -395,27 +409,74 @@ export function getClientNamespace(): Namespace {
 }
 
 /**
- * Send a liveness-check ping to a connected device via its socket.
+ * Probe whether a connected device socket is genuinely responsive (not a
+ * zombie TCP pipe) using an Engine.IO protocol-level ping/pong.
  *
- * **Important**: the Android app (`socket_service.dart`) never registers a
- * handler for `device:wake`, so that event is silently dropped. This function
- * exists purely to verify that the socket connection is alive (not a zombie
- * TCP pipe). It emits `device:ping` which Socket.IO delivers even without an
- * explicit handler on the client — the successful emit tells us the socket is
- * live.
+ * Unlike custom Socket.IO events (`device:wake` / `device:ping`) which the
+ * Android app never listens for, Engine.IO `ping` packets are answered
+ * automatically with `pong` by `socket_io_client` while the isolate and
+ * network path are alive.
  *
- * Actual wake-from-sleep is done exclusively via FCM (`fcm.service.ts`).
+ * If the socket does not respond within `timeoutMs`, it is treated as a zombie
+ * and disconnected immediately so `connectedDevices` is cleared and will not
+ * race with an incoming FCM wake reconnect.
  */
-export function wakeDeviceSocket(deviceId: string): boolean {
+export async function wakeDeviceSocket(deviceId: string, timeoutMs = 3000): Promise<boolean> {
   const socketId = getDeviceSocketId(deviceId);
   if (!socketId || !deviceNamespace) return false;
 
   const deviceSocket = deviceNamespace.sockets.get(socketId);
-  if (deviceSocket) {
-    deviceSocket.emit(SOCKET_EVENTS.DEVICE.PING, {
-      timestamp: Date.now(),
-    });
+  if (!deviceSocket || !deviceSocket.connected) {
+    markDeviceDisconnected(deviceId, socketId);
+    return false;
+  }
+
+  const conn = deviceSocket.conn as any;
+  if (!conn || conn.readyState !== 'open' || typeof conn.sendPacket !== 'function') {
+    deviceSocket.disconnect(true);
+    return false;
+  }
+
+  if (conn.protocol !== 4 || !conn.pingIntervalTimer) {
+    deviceSocket.emit(SOCKET_EVENTS.DEVICE.PING, { timestamp: Date.now() });
     return true;
   }
-  return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+
+    const finish = (alive: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.removeListener('heartbeat', onHeartbeat);
+      conn.removeListener('close', onClose);
+
+      if (alive) {
+        updateDeviceHeartbeat(deviceId);
+        updateLastSeen(deviceId);
+        clientNamespace.emit(SOCKET_EVENTS.DEVICE.STATUS_CHANGE, {
+          deviceId,
+          status: 'online',
+        });
+      } else if (getDeviceSocketId(deviceId) === socketId) {
+        deviceSocket.disconnect(true);
+      }
+
+      resolve(alive);
+    };
+
+    const onHeartbeat = () => finish(true);
+    const onClose = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+
+    conn.once('heartbeat', onHeartbeat);
+    conn.once('close', onClose);
+
+    try {
+      conn.sendPacket('ping');
+    } catch {
+      finish(false);
+    }
+  });
 }
